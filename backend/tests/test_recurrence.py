@@ -178,14 +178,16 @@ def test_deleted_occurrence_stays_deleted(session):
 
 
 def test_occurrence_deleted_during_materializing_is_not_recreated(engine, monkeypatch):
-    # Request A reads (no task, no skip); meanwhile B materializes the
-    # occurrence and the user deletes it; then A inserts. Nothing conflicts,
-    # so A must notice the skip and drop what it recreated.
+    # Request A reads (no claim, no task); meanwhile B materializes the
+    # occurrence and the user deletes it; then A inserts. B's claim outlives
+    # the task, so A's insert conflicts and rolls back: the occurrence is
+    # never written again, so no other reader can see it and nothing needs
+    # cleaning up if A dies.
     from sqlmodel import Session, select
 
-    from app.models.task import Task
+    from app.models.task import RecurrenceOccurrence, Task
 
-    real = recurrence_service._skipped_rule_ids
+    real = recurrence_service._materialized_rule_ids
     raced = []
 
     def read_then_lose(session, d):
@@ -197,10 +199,24 @@ def test_occurrence_deleted_during_materializing_is_not_recreated(engine, monkey
                 recurrence_service.delete_task(other, occ)
         return seen
 
+    committed = []
     with Session(engine) as s:
         make_rule(s, pattern=RecurrencePattern.daily, start_date=local_today())
-        monkeypatch.setattr(recurrence_service, "_skipped_rule_ids", read_then_lose)
+        monkeypatch.setattr(recurrence_service, "_materialized_rule_ids", read_then_lose)
+        real_commit = s.commit
+
+        def commit_then_look():
+            try:
+                real_commit()
+            finally:  # what any other reader sees right after A's attempt
+                with Session(engine) as reader:
+                    committed.append(len(reader.exec(select(Task)).all()))
+
+        monkeypatch.setattr(s, "commit", commit_then_look)
         assert recurrence_service.ensure_occurrences_for_date(s, local_today()) == []
 
+    assert committed and all(n == 0 for n in committed)
     with Session(engine) as s:
         assert s.exec(select(Task)).all() == []
+        (claim,) = s.exec(select(RecurrenceOccurrence)).all()
+        assert claim.deleted

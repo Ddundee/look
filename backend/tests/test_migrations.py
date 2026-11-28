@@ -667,4 +667,8 @@ def test_duplicate_recurring_occurrences_are_merged_keeping_completed(db):
     # The completed copy stands; the others go; nothing else is touched.
     assert before - after == {"dup-a", "dup-c"}
     assert {"dup-b", "solo", "plain-1", "plain-2"} <= after
+    # 0012 backfills a claim for each remaining occurrence (plain tasks get none).
+    with Session(db) as session:
+        claims = set(session.execute(sa.text("SELECT occurrence_date, deleted FROM recurrence_occurrences")))
+    assert {(str(d), bool(x)) for d, x in claims} == {("2026-11-17", False), ("2026-11-16", False), ("2026-09-02", False)}
     migrations.check_drift(db)
