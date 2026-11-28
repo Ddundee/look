@@ -45,6 +45,9 @@ class RecurrenceRule(SQLModel, table=True):
     start_date: date
     end_date: Optional[date] = None
     active: bool = True
+    # Days whose occurrence was deleted, as ISO strings, so materializing
+    # doesn't bring them back (migration 0012).
+    skipped_dates: List[str] = Field(default_factory=list, sa_column=Column(JSON))
 
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)

@@ -66,7 +66,7 @@ def _materialize(session: Session, d: date) -> List[Task]:
     done = _materialized_rule_ids(session, d)
     created: List[Task] = []
     for rule in rules:
-        if rule.id in done or not occurs_on(rule, d):
+        if rule.id in done or d.isoformat() in (rule.skipped_dates or []) or not occurs_on(rule, d):
             continue
         task = Task(
             title=rule.title,
@@ -109,3 +109,18 @@ def ensure_occurrences_for_date(session: Session, d: date) -> List[Task]:
         except IntegrityError:
             session.rollback()
     return []
+
+
+def delete_task(session: Session, task: Task) -> None:
+    """Delete a task. For a recurring occurrence, also record its day on the
+    rule so ensure_occurrences_for_date doesn't materialize it again."""
+    if task.recurrence_rule_id and task.occurrence_date:
+        rule = session.get(RecurrenceRule, task.recurrence_rule_id)
+        if rule is not None:
+            day = task.occurrence_date.isoformat()
+            if day not in (rule.skipped_dates or []):
+                # Reassign so SQLAlchemy notices the JSON change.
+                rule.skipped_dates = [*(rule.skipped_dates or []), day]
+                session.add(rule)
+    session.delete(task)
+    session.commit()
