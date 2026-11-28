@@ -1,9 +1,37 @@
+import os
 from datetime import date, timedelta
+
+import pytest
+import sqlalchemy as sa
 
 from app.models.enums import RecurrencePattern, TaskPriority
 from app.schemas import RecurringTaskCreate
 from app.services import recurrence as recurrence_service
 from app.utils import local_today
+
+
+@pytest.fixture(params=[
+    "sqlite",
+    pytest.param("postgres", marks=pytest.mark.skipif(
+        not os.environ.get("TEST_DATABASE_URL"),
+        reason="set TEST_DATABASE_URL to a throwaway PostgreSQL database to run the race tests on Postgres",
+    )),
+])
+def race_engine(request):
+    """The race tests run on every supported backend: their correctness
+    depends on how each one handles concurrent transactions."""
+    if request.param == "sqlite":
+        yield request.getfixturevalue("engine")
+        return
+    from app.migrate import migrate
+
+    eng = sa.create_engine(os.environ["TEST_DATABASE_URL"])
+    with eng.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    migrate(eng)
+    yield eng
+    eng.dispose()
 
 
 def make_rule(session, **overrides):
@@ -114,7 +142,8 @@ def test_completing_one_occurrence_does_not_affect_others(session):
     assert refreshed_tomorrow.status.value != "completed"
 
 
-def test_racing_requests_make_one_occurrence(engine, monkeypatch):
+def test_racing_requests_make_one_occurrence(race_engine, monkeypatch):
+    engine = race_engine
     # Today's widgets load at once and each materializes today's
     # occurrences. One that checks, then loses the race to another
     # request, must not add a second row (this made Daily Floor items
@@ -177,7 +206,8 @@ def test_deleted_occurrence_stays_deleted(session):
     assert session.exec(select(Task)).all() == []
 
 
-def test_occurrence_deleted_during_materializing_is_not_recreated(engine, monkeypatch):
+def test_occurrence_deleted_during_materializing_is_not_recreated(race_engine, monkeypatch):
+    engine = race_engine
     # Request A reads (no claim, no task); meanwhile B materializes the
     # occurrence and the user deletes it; then A inserts. B's claim outlives
     # the task, so A's insert conflicts and rolls back: the occurrence is
@@ -220,3 +250,46 @@ def test_occurrence_deleted_during_materializing_is_not_recreated(engine, monkey
         assert s.exec(select(Task)).all() == []
         (claim,) = s.exec(select(RecurrenceOccurrence)).all()
         assert claim.deleted
+
+
+def test_request_interrupted_before_commit_leaves_nothing(race_engine, monkeypatch):
+    # A reads stale state (the occurrence was made and deleted meanwhile),
+    # adds its rows, then dies before committing. Nothing of A's may persist
+    # and the deleted occurrence stays deleted for later requests.
+    from sqlmodel import Session, select
+
+    from app.models.task import RecurrenceOccurrence, Task
+
+    engine = race_engine
+    real = recurrence_service._materialized_rule_ids
+    raced = []
+
+    def read_then_lose(session, d):
+        seen = real(session, d)
+        if not raced:
+            raced.append(None)
+            with Session(engine) as other:
+                (occ,) = recurrence_service.ensure_occurrences_for_date(other, d)
+                recurrence_service.delete_task(other, occ)
+        return seen
+
+    class Died(Exception):
+        pass
+
+    def die():
+        raise Died
+
+    with Session(engine) as s:
+        make_rule(s, pattern=RecurrencePattern.daily, start_date=local_today())
+        monkeypatch.setattr(recurrence_service, "_materialized_rule_ids", read_then_lose)
+        monkeypatch.setattr(s, "commit", die)
+        with pytest.raises(Died):
+            recurrence_service.ensure_occurrences_for_date(s, local_today())
+    monkeypatch.undo()
+
+    with Session(engine) as s:
+        assert s.exec(select(Task)).all() == []
+        (claim,) = s.exec(select(RecurrenceOccurrence)).all()
+        assert claim.deleted
+        assert recurrence_service.ensure_occurrences_for_date(s, local_today()) == []
+        assert s.exec(select(Task)).all() == []
