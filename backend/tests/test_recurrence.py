@@ -161,3 +161,46 @@ def test_the_database_refuses_a_second_occurrence(session):
     session.add(Task(title="one"))
     session.add(Task(title="two"))
     session.commit()
+
+
+def test_deleted_occurrence_stays_deleted(session):
+    from app.models.task import Task
+    from sqlmodel import select
+
+    make_rule(session, pattern=RecurrencePattern.daily, start_date=local_today())
+    day1, day2 = local_today(), local_today() + timedelta(days=1)
+    for d in (day1, day2):
+        (occ,) = recurrence_service.ensure_occurrences_for_date(session, d)
+        recurrence_service.delete_task(session, occ)
+    for d in (day1, day2):  # both days' skips kept, neither comes back
+        assert recurrence_service.ensure_occurrences_for_date(session, d) == []
+    assert session.exec(select(Task)).all() == []
+
+
+def test_occurrence_deleted_during_materializing_is_not_recreated(engine, monkeypatch):
+    # Request A reads (no task, no skip); meanwhile B materializes the
+    # occurrence and the user deletes it; then A inserts. Nothing conflicts,
+    # so A must notice the skip and drop what it recreated.
+    from sqlmodel import Session, select
+
+    from app.models.task import Task
+
+    real = recurrence_service._skipped_rule_ids
+    raced = []
+
+    def read_then_lose(session, d):
+        seen = real(session, d)
+        if not raced:
+            raced.append(None)
+            with Session(engine) as other:
+                (occ,) = recurrence_service.ensure_occurrences_for_date(other, d)
+                recurrence_service.delete_task(other, occ)
+        return seen
+
+    with Session(engine) as s:
+        make_rule(s, pattern=RecurrencePattern.daily, start_date=local_today())
+        monkeypatch.setattr(recurrence_service, "_skipped_rule_ids", read_then_lose)
+        assert recurrence_service.ensure_occurrences_for_date(s, local_today()) == []
+
+    with Session(engine) as s:
+        assert s.exec(select(Task)).all() == []

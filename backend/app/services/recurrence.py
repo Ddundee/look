@@ -3,7 +3,7 @@ from typing import List, Set
 
 from sqlalchemy.exc import IntegrityError
 
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
 from app.services import categories as categories_service
 from app.models.enums import RecurrencePattern, TaskStatus
@@ -61,12 +61,14 @@ def _materialized_rule_ids(session: Session, d: date) -> Set[str]:
     ).all())
 
 
+def _skipped_rule_ids(session: Session, d: date) -> Set[str]:
+    return set(session.exec(select(RecurrenceSkip.rule_id).where(RecurrenceSkip.skip_date == d)).all())
+
+
 def _materialize(session: Session, d: date) -> List[Task]:
     rules = session.exec(select(RecurrenceRule).where(RecurrenceRule.active == True)).all()  # noqa: E712
     done = _materialized_rule_ids(session, d)
-    # Read skips after `done`: a deletion removes the task and adds its skip
-    # in one transaction, so a task missing from `done` has its skip visible.
-    skipped = set(session.exec(select(RecurrenceSkip.rule_id).where(RecurrenceSkip.skip_date == d)).all())
+    skipped = _skipped_rule_ids(session, d)
     created: List[Task] = []
     for rule in rules:
         if rule.id in done or rule.id in skipped or not occurs_on(rule, d):
@@ -87,11 +89,27 @@ def _materialize(session: Session, d: date) -> List[Task]:
         session.add(task)
         created.append(task)
 
-    if created:
+    if not created:
+        return created
+    session.commit()
+
+    # Another request may have made this occurrence and deleted it between
+    # our reads and our commit; then nothing conflicted and we've just
+    # recreated it. A deletion removes the task and records its skip in one
+    # transaction, so it either committed before our insert (and its skip
+    # is visible now) or after (and it deleted a row we couldn't have
+    # inserted). Re-reading skips after committing therefore catches it on
+    # every backend, without locks.
+    resurrected = _skipped_rule_ids(session, d) & {t.recurrence_rule_id for t in created}
+    if resurrected:
+        session.exec(delete(Task).where(
+            Task.occurrence_date == d, Task.recurrence_rule_id.in_(resurrected)
+        ))
         session.commit()
-        for task in created:
-            session.refresh(task)
-    return created
+    kept = [t for t in created if t.recurrence_rule_id not in resurrected]
+    for task in kept:
+        session.refresh(task)
+    return kept
 
 
 def ensure_occurrences_for_date(session: Session, d: date) -> List[Task]:
