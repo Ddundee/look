@@ -36,8 +36,8 @@ rule and day (unique index `uq_tasks_rule_occurrence`, migration `0011`,
 which also removed duplicates made before it, keeping a completed copy);
 a request that loses the race rolls back and looks again. Each occurrence is its own `Task`
 row, so completing one occurrence never touches any other — history is
-never corrupted by recurrence. Deleting an occurrence adds its day to
-the rule's `skipped_dates` (migration `0012`), so it isn't materialized
+never corrupted by recurrence. Deleting an occurrence records a `recurrence_skips`
+row for that rule and day (migration `0012`), so it isn't materialized
 again.
 
 Patterns: `daily`, `weekdays`, `weekly` (every 7 days from `start_date`),

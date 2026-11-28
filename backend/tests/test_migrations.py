@@ -69,18 +69,15 @@ def build_pre_alembic_db(engine, tables=None):
 
 def seed_core(session: Session) -> None:
     session.add(User(username="dhanush", password_hash="$2b$12$examplehash"))
-    # Reflected insert, so databases at revisions before later rule columns
-    # (e.g. skipped_dates, 0012) can be seeded too.
-    rule_id = "rule-leetcode-daily"
-    rules = sa.Table("recurrence_rules", sa.MetaData(), autoload_with=session.connection())
-    session.execute(sa.insert(rules).values(
-        id=rule_id, title="LeetCode daily", category="LeetCode", priority=TaskPriority.high.name,
-        pattern=RecurrencePattern.daily.name, start_date=date(2026, 9, 1), tags=["dsa"], active=True,
-        created_at=datetime(2026, 8, 31, 9, 0), updated_at=datetime(2026, 8, 31, 9, 0),
-    ))
+    rule = RecurrenceRule(
+        title="LeetCode daily", category="LeetCode", priority=TaskPriority.high,
+        pattern=RecurrencePattern.daily, start_date=date(2026, 9, 1), tags=["dsa"],
+    )
+    session.add(rule)
+    session.flush()
     session.add(Task(
         title="Two Sum", status=TaskStatus.completed, priority=TaskPriority.high, category="LeetCode",
-        tags=["arrays", "hashmap"], due_date=date(2026, 9, 2), recurrence_rule_id=rule_id,
+        tags=["arrays", "hashmap"], due_date=date(2026, 9, 2), recurrence_rule_id=rule.id,
         occurrence_date=date(2026, 9, 2), completed_at=datetime(2026, 9, 2, 21, 15),
     ))
     session.add(Task(

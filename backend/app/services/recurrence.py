@@ -7,7 +7,7 @@ from sqlmodel import Session, select
 
 from app.services import categories as categories_service
 from app.models.enums import RecurrencePattern, TaskStatus
-from app.models.task import RecurrenceRule, Task
+from app.models.task import RecurrenceRule, RecurrenceSkip, Task
 from app.schemas import RecurringTaskCreate
 
 
@@ -64,9 +64,12 @@ def _materialized_rule_ids(session: Session, d: date) -> Set[str]:
 def _materialize(session: Session, d: date) -> List[Task]:
     rules = session.exec(select(RecurrenceRule).where(RecurrenceRule.active == True)).all()  # noqa: E712
     done = _materialized_rule_ids(session, d)
+    # Read skips after `done`: a deletion removes the task and adds its skip
+    # in one transaction, so a task missing from `done` has its skip visible.
+    skipped = set(session.exec(select(RecurrenceSkip.rule_id).where(RecurrenceSkip.skip_date == d)).all())
     created: List[Task] = []
     for rule in rules:
-        if rule.id in done or d.isoformat() in (rule.skipped_dates or []) or not occurs_on(rule, d):
+        if rule.id in done or rule.id in skipped or not occurs_on(rule, d):
             continue
         task = Task(
             title=rule.title,
@@ -112,15 +115,11 @@ def ensure_occurrences_for_date(session: Session, d: date) -> List[Task]:
 
 
 def delete_task(session: Session, task: Task) -> None:
-    """Delete a task. For a recurring occurrence, also record its day on the
-    rule so ensure_occurrences_for_date doesn't materialize it again."""
-    if task.recurrence_rule_id and task.occurrence_date:
-        rule = session.get(RecurrenceRule, task.recurrence_rule_id)
-        if rule is not None:
-            day = task.occurrence_date.isoformat()
-            if day not in (rule.skipped_dates or []):
-                # Reassign so SQLAlchemy notices the JSON change.
-                rule.skipped_dates = [*(rule.skipped_dates or []), day]
-                session.add(rule)
+    """Delete a task. For a recurring occurrence, also record its day as
+    skipped (in the same transaction) so ensure_occurrences_for_date doesn't
+    materialize it again."""
+    rule_id, day = task.recurrence_rule_id, task.occurrence_date
+    if rule_id and day and session.get(RecurrenceSkip, (rule_id, day)) is None:
+        session.add(RecurrenceSkip(rule_id=rule_id, skip_date=day))
     session.delete(task)
     session.commit()

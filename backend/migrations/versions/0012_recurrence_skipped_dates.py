@@ -1,19 +1,21 @@
-"""recurrence rule skipped dates
+"""recurrence skips
 
 Revision ID: 0012_recurrence_skipped_dates
 Revises: 0011_unique_recurring_occurrence
 Create Date: 2026-11-28
 
 Deleting one occurrence of a recurring task removed its row, and the next
-Today load materialized it again. The rule now remembers the deleted days
-(ISO date strings) and skips them.
+Today load materialized it again. A recurrence_skips row per (rule, day)
+now records deleted occurrences, and materializing skips them. Rows rather
+than a list on the rule, so concurrent deletions can't overwrite each other.
 
-Additive; downgrade drops the column (deleted occurrences would reappear).
+Additive; downgrade drops the table (deleted occurrences would reappear).
 """
 from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+import sqlmodel  # noqa: F401
 
 
 revision: str = '0012_recurrence_skipped_dates'
@@ -23,10 +25,14 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('recurrence_rules') as batch:
-        batch.add_column(sa.Column('skipped_dates', sa.JSON(), nullable=True))
+    op.create_table('recurrence_skips',
+    sa.Column('rule_id', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+    sa.Column('skip_date', sa.Date(), nullable=False),
+    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.ForeignKeyConstraint(['rule_id'], ['recurrence_rules.id'], ),
+    sa.PrimaryKeyConstraint('rule_id', 'skip_date')
+    )
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('recurrence_rules') as batch:
-        batch.drop_column('skipped_dates')
+    op.drop_table('recurrence_skips')

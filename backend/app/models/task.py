@@ -45,14 +45,23 @@ class RecurrenceRule(SQLModel, table=True):
     start_date: date
     end_date: Optional[date] = None
     active: bool = True
-    # Days whose occurrence was deleted, as ISO strings, so materializing
-    # doesn't bring them back (migration 0012).
-    skipped_dates: List[str] = Field(default_factory=list, sa_column=Column(JSON))
 
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
     occurrences: List["Task"] = Relationship(back_populates="recurrence_rule")
+
+
+class RecurrenceSkip(SQLModel, table=True):
+    """A day whose occurrence of a rule was deleted, so materializing
+    doesn't bring it back (migration 0012). One row per day, so concurrent
+    deletions of different days can't overwrite each other."""
+
+    __tablename__ = "recurrence_skips"
+
+    rule_id: str = Field(foreign_key="recurrence_rules.id", primary_key=True)
+    skip_date: date = Field(primary_key=True)
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class Task(SQLModel, table=True):
