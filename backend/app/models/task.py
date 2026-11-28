@@ -52,6 +52,21 @@ class RecurrenceRule(SQLModel, table=True):
     occurrences: List["Task"] = Relationship(back_populates="recurrence_rule")
 
 
+class RecurrenceOccurrence(SQLModel, table=True):
+    """A claim on one (rule, day): inserted with the occurrence's Task and
+    never removed (migration 0012). Deleting the task only sets `deleted`.
+    Because the claim outlives the task, a request that read stale state and
+    tries to materialize the day again hits this primary key and rolls back,
+    so a deleted occurrence can't come back, not even briefly."""
+
+    __tablename__ = "recurrence_occurrences"
+
+    rule_id: str = Field(foreign_key="recurrence_rules.id", primary_key=True)
+    occurrence_date: date = Field(primary_key=True)
+    deleted: bool = False
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class Task(SQLModel, table=True):
     __tablename__ = "tasks"
     # One occurrence per rule per day, enforced by the database: several

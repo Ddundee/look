@@ -7,6 +7,7 @@ from sqlmodel import Session
 from app.deps import get_db, require_auth
 from app.models.enums import TaskPriority, TaskStatus
 from app.schemas import TaskCreate, TaskListResponse, TaskRead, TaskUpdate
+from app.services import recurrence as recurrence_service
 from app.services import tasks as tasks_service
 from app.services.priority import rank_tasks
 from app.utils import local_today
@@ -84,8 +85,7 @@ def update_task(task_id: str, payload: TaskUpdate, session: Session = Depends(ge
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_task(task_id: str, session: Session = Depends(get_db)):
     task = _get_or_404(session, task_id)
-    session.delete(task)
-    session.commit()
+    recurrence_service.delete_task(session, task)
 
 
 @router.post("/{task_id}/complete", response_model=TaskRead)

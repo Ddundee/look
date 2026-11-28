@@ -121,3 +121,20 @@ def test_valid_session_still_works(client):
     resp = client.get("/api/tasks")
     assert resp.status_code == 200
     assert not _clears_session_cookie(resp)
+
+
+def test_deleted_recurring_occurrence_stays_deleted(client, auth_headers):
+    today = local_today().isoformat()
+    resp = client.post(
+        "/api/recurring-tasks",
+        json={"title": "50 pushups", "pattern": "daily", "start_date": today},
+        headers=auth_headers,
+    )
+    assert resp.status_code in (200, 201)
+
+    due = client.get("/api/today", headers=auth_headers).json()["due_today"]
+    occurrence = next(t for t in due if t["title"] == "50 pushups")
+    assert client.delete(f"/api/tasks/{occurrence['id']}", headers=auth_headers).status_code == 204
+
+    due = client.get("/api/today", headers=auth_headers).json()["due_today"]
+    assert not any(t["title"] == "50 pushups" for t in due)
